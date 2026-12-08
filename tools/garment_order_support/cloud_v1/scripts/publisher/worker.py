@@ -7,7 +7,7 @@ import schema_ops as ops
 import server_db_preflight as provider
 
 SCHEMA = "lingxing"
-UUID = "5ee7874b-89d2-11ef-83b6-00163e025678"
+UUID = "0b5a3386-e8c8-11f1-aaa2-00163e1bf1a0"
 MAX_ROWS = 25000
 
 class WorkerContractError(ValueError):

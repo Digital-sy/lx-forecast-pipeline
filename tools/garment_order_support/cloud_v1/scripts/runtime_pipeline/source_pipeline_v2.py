@@ -17,7 +17,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-VERSION = '1.2.0-bot-snapshot-portable'
+VERSION = '1.3.0-bounded-acknowledged-cursor'
 TOOL_NAMES = ('discover_order_files.py','plan_refresh.py','fetch_increment.py',
               'parse_incremental_refresh.py','order_index.py','build_increment_package.py',
               'build_load_package.py','mysql_load_core.py','append_load_core.py')
@@ -76,8 +76,12 @@ def validate_config(path):
     need(len({p.parent for p in tools.values()})==1,'STABLE_MODULES_MUST_SHARE_DIRECTORY')
     need(Path(cfg['python']).is_file(),'MISSING_DEPENDENCY:python')
     inv=read(sources['previous_inventory'])
-    need(inv.get('complete') is True and not inv.get('errors') and isinstance(inv.get('root'),str),'BASELINE_NOT_COMPLETE_DIRECTORY')
-    need(inv.get('status')=='COMPLETE' and isinstance(inv.get('pages'),int) and inv['pages']>0,'INCREMENT_IS_NOT_FULL_INVENTORY')
+    from bounded_cursor import SCHEMA,validate_cursor
+    if inv.get('schema_version')==SCHEMA:
+        validate_cursor(inv)
+    else:
+        need(inv.get('complete') is True and not inv.get('errors') and isinstance(inv.get('root'),str),'BASELINE_NOT_COMPLETE_DIRECTORY')
+        need(inv.get('status')=='COMPLETE' and isinstance(inv.get('pages'),int) and inv['pages']>0,'INCREMENT_IS_NOT_FULL_INVENTORY')
     need(len({r['token'] for r in inv['items']})==len(inv['items']),'BASELINE_DUPLICATE_SOURCE')
     d=cfg['discovery']
     need(set(d)=={'root_token','cli_executable','cli_script','max_pages','max_folders','max_items','page_size','timeout_seconds','identity'},'DISCOVERY_FIELDS')
@@ -149,12 +153,9 @@ def impact_rows(actions,tables):
     return result
 
 def select_fetch(actions):
-    selected=[a for a in actions if a['action']=='FETCH_REQUIRED']
-    unsupported=[a['source_id'] for a in selected if a['resource_type']!='file' or Path(a['current_metadata'].get('name','')).suffix.lower() not in ('.xlsx','.xlsm','.xls')]
-    need(not unsupported,'UNSUPPORTED_FETCH_SOURCE_REQUIRES_REVIEW')
-    need(len(selected)<=15,'FETCH_FILE_BUDGET_EXCEEDED')
-    need(len({a['source_id'] for a in selected})==len(selected),'FETCH_DUPLICATE_SOURCE')
-    return selected
+    from bounded_cursor import partition
+    return partition(actions)[0]
+
 
 def execute_command(argv,cwd,timeout):
     env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1')
@@ -170,8 +171,12 @@ def protected_files(config_path,cfg,tools,sources):
     protected.update({str(resolve_path(rel,sources['parser_dependencies'].parent)):h for rel,h in deps.get('vendored_files',{}).items()})
     contract=tools['mysql_load_core.py'].with_name('snapshot_contract.py');protected[str(contract)]=sha(contract)
     if cfg['_reparse_queue_path']:protected[cfg['_reparse_queue_path']]=sha(cfg['_reparse_queue_path'])
-    for n in ('order_date_evidence.py','source_date_gate.py','source_material_candidates.py'):
+    for n in ('order_date_evidence.py','source_date_gate.py','source_material_candidates.py','bounded_cursor.py'):
         dep=Path(__file__).with_name(n); protected[str(dep)]=sha(dep)
+    inv=read(sources['previous_inventory'])
+    if inv.get('schema_version')=='garment_acknowledged_source_cursor/1':
+        observation=inv['observed_inventory']
+        protected[observation['path']]=observation['sha256']
     return protected
 
 def run(config_path,output_dir,*,stage='CHECK_ONLY',execute_read=False,discovery_run=None,runner=execute_command):
@@ -227,12 +232,21 @@ def run(config_path,output_dir,*,stage='CHECK_ONLY',execute_read=False,discovery
                 need(pr['protected_sources']==protected,'DISCOVERY_CONFIGURATION_CHANGED')
                 inventory_path=Path(pr['inventory']);plan_path=Path(pr['plan'])
                 need(sha(inventory_path)==pr['inventory_sha256'] and sha(plan_path)==pr['plan_sha256'],'DISCOVERY_ARTIFACT_CHANGED')
-                actions=lines(plan_path); selected=select_fetch(actions)
+                actions=lines(plan_path)
+                from bounded_cursor import partition,build
+                selected,pending_fetch=partition(actions)
                 dump(out/'fetch_allowlist.json',selected)
+                dump(out/'pending_sources.json',{'schema_version':'garment_pending_sources/1','items':pending_fetch,'count':len(pending_fetch)})
+                cursor=build(read(sources['previous_inventory']),read(inventory_path),actions,selected,inventory_path)
+                cursor_path=out/'next_acknowledged_cursor.json';dump(cursor_path,cursor)
+                receipt.update(pending_fetch_count=len(pending_fetch),pending_fetch_queue=str(out/'pending_sources.json'),
+                  pending_fetch_sha256=sha(out/'pending_sources.json'),source_scope_status='PARTIAL_PENDING' if pending_fetch else 'SELECTED_SCOPE_COMPLETE',
+                  observed_inventory=str(inventory_path),observed_inventory_sha256=sha(inventory_path),
+                  cursor_kind='ACKNOWLEDGED_CURSOR',selected_source_ids=[a['source_id'] for a in selected])
                 pending_ids={x['source_id'] for x in cfg['_reparse_items']}|{x['source_id'] for x in actions if x.get('state')=='REPARSE_REQUIRED'}
                 receipt['pending_reparse_count']=len(pending_ids);receipt['pending_reparse_source_ids']=sorted(pending_ids)
                 if not selected:
-                    receipt.update(status='REPARSE_REQUIRED_NOT_PREPARED' if pending_ids else 'NO_INCREMENT_NOT_PUBLISHED',new_files=0,next_inventory_candidate=str(inventory_path),next_inventory_sha256=sha(inventory_path))
+                    receipt.update(status='REPARSE_REQUIRED_NOT_PREPARED' if pending_ids else 'NO_INCREMENT_NOT_PUBLISHED',new_files=0,next_inventory_candidate=str(cursor_path),next_inventory_sha256=sha(cursor_path))
                 else:
                     acq=out/'acquisition';parsed=out/'parsed';index=out/'index';package=out/'package'
                     command('fetch_increment.py',['--allowlist',out/'fetch_allowlist.json','--output-dir',acq,'--cli-executable',d['cli_executable'],'--cli-script',d['cli_script'],'--timeout',120,'--identity',d['identity'],'--execute-read'],len(selected)*250+90)
@@ -263,7 +277,7 @@ def run(config_path,output_dir,*,stage='CHECK_ONLY',execute_read=False,discovery
                     need(pm['status']=='LOCAL_PACKAGE_VALIDATED_NOT_IMPORTED','PACKAGE_NOT_VALIDATED')
                     need(all(pm['tables'][t]['row_count']==0 for t in TABLES[6:]),'SEMANTIC_OR_MANUAL_ROWS_FORBIDDEN')
                     receipt.update(status='PREPARED_NOT_PUBLISHED',package=str(package),package_manifest_sha256=sha(package/'manifest.json'),append_preview=pm['append_preview'],
-                      parse_status=parser['status'],new_files=len(selected),next_inventory_candidate=str(inventory_path),next_inventory_sha256=sha(inventory_path))
+                      parse_status=parser['status'],new_files=len(selected),next_inventory_candidate=str(cursor_path),next_inventory_sha256=sha(cursor_path))
         for p,h in protected.items(): need(sha(p)==h,'INPUT_CHANGED_DURING_RUN:'+Path(p).name)
         receipt['protected_sources_unchanged']=True
     except Exception as exc:

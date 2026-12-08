@@ -27,7 +27,7 @@ def receipt_fixture():
         metadata[table]=columns
         structure[table]={'columns':[{k:v for k,v in c.items() if k not in ('TABLE_NAME','DATA_TYPE')} for c in columns],'options':{'ENGINE':'InnoDB'}}
     tables={t:[] for t in p.TABLES};normal=app.normalize_snapshot(tables,metadata)
-    return {'status':'READ_ONLY_SNAPSHOT_VERIFIED','operation':'NINE_SUPPORT_TABLES_READ_ONLY','database_writes':0,'schema':'lingxing','server_uuid':'5ee7874b-89d2-11ef-83b6-00163e025678','structure':structure,'tables':tables,'metadata':metadata,'row_counts':{t:0 for t in p.TABLES},'total_rows':0,'canonical_sha256':core.sha(normal),'canonical_table_sha256':{t:core.sha(normal[t]) for t in p.TABLES},'started_at_utc':'2026-11-11T00:00:00+00:00','finished_at_utc':'2026-11-11T00:00:01+00:00'}
+    return {'status':'READ_ONLY_SNAPSHOT_VERIFIED','operation':'NINE_SUPPORT_TABLES_READ_ONLY','database_writes':0,'schema':'lingxing','server_uuid':'0b5a3386-e8c8-11f1-aaa2-00163e1bf1a0','structure':structure,'tables':tables,'metadata':metadata,'row_counts':{t:0 for t in p.TABLES},'total_rows':0,'canonical_sha256':core.sha(normal),'canonical_table_sha256':{t:core.sha(normal[t]) for t in p.TABLES},'started_at_utc':'2026-11-11T00:00:00+00:00','finished_at_utc':'2026-11-11T00:00:01+00:00'}
 
 class PipelineTests(unittest.TestCase):
     def setUp(self):
@@ -104,9 +104,13 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(p.PipelineError,'DISCOVERY_CONFIGURATION_CHANGED'):p.run(self.config,self.root/'out',stage='PREPARE',execute_read=True,discovery_run=prior,runner=lambda *a:self.fail('fetch called'))
     def test_fetch_budget_and_unsupported_not_silent(self):
         a={'action':'FETCH_REQUIRED','source_id':'x','resource_type':'sheet','current_metadata':{'name':'source'}}
-        with self.assertRaisesRegex(p.PipelineError,'UNSUPPORTED_FETCH'):p.select_fetch([a])
+        self.assertEqual(p.select_fetch([a]),[])
+        from bounded_cursor import partition
+        self.assertEqual(partition([a])[1][0]['reason'],'UNSUPPORTED_RESOURCE_REQUIRES_REVIEW')
         a['resource_type']='file';a['current_metadata']['name']='a.xlsx'
-        with self.assertRaisesRegex(p.PipelineError,'FETCH_FILE_BUDGET'):p.select_fetch([dict(a,source_id=str(i)) for i in range(16)])
+        chosen=p.select_fetch([dict(a,source_id=str(i)) for i in range(16)])
+        self.assertEqual(len(chosen),15)
+        self.assertEqual(len(partition([dict(a,source_id=str(i)) for i in range(16)])[1]),1)
     def test_latest_and_superseded_manual_impacts_preserved(self):
         t={n:[] for n in p.TABLES};t[p.TABLES[1]]=[{'document_id':'d','source_id':'s'}]
         t[p.TABLES[2]]=[{'version_id':'v','content_sha256':'hash'}]
@@ -118,7 +122,7 @@ class PipelineTests(unittest.TestCase):
 
     def prepare_prior(self):
         prior=self.root/'prior';prior.mkdir()
-        inv=prior/'inventory.json';p.dump(inv,{'status':'COMPLETE','complete':True,'root':'ApprovedFolder','items':[]})
+        inv=prior/'inventory.json';p.dump(inv,{'status':'COMPLETE','complete':True,'root':'ApprovedFolder','items':[{'token':'source','type':'file','name':'source.xlsx'}]})
         actions=prior/'actions.jsonl';p.write_lines(actions,[{'source_id':'source','token':'source','resource_type':'file','state':'METADATA_CHANGED','action':'FETCH_REQUIRED','current_metadata':{'name':'source.xlsx'}}])
         config,tools,sources=p.validate_config(self.config)
         protected=p.protected_files(self.config,config,tools,sources)

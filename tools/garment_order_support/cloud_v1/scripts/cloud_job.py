@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION='1.0.0'
+VERSION='1.1.0-bounded-acknowledged-cursor'
 SUCCESS={'COMMITTED_VERIFIED','ALREADY_MATCHED_VERIFIED'}
 
 def now(): return datetime.now(timezone.utc).isoformat()
@@ -153,6 +153,13 @@ def run(config_path,execute=False,ops=None):
             require(sha(inventory)==prep['next_inventory_sha256'],'INVENTORY_CHANGED')
             # Keep every per-run action/review queue immutable, even when no new raw rows are publishable.
             receipt['review_queue']=disc.get('plan')
+            receipt['pending_fetch_count']=prep.get('pending_fetch_count',0)
+            receipt['pending_fetch_queue']=prep.get('pending_fetch_queue')
+            receipt['pending_fetch_sha256']=prep.get('pending_fetch_sha256')
+            receipt['source_scope_status']=prep.get('source_scope_status','LEGACY_SCOPE')
+            receipt['selected_source_ids']=prep.get('selected_source_ids',[])
+            if receipt['pending_fetch_queue']:
+                require(sha(receipt['pending_fetch_queue'])==receipt['pending_fetch_sha256'],'PENDING_QUEUE_CHANGED')
             receipt['pending_reparse_count']=prep.get('pending_reparse_count',0)
             receipt['pending_reparse_items']=prep.get('pending_reparse_items',[])
             receipt['content_verified_for_metadata_unchanged_files']=False
@@ -164,13 +171,17 @@ def run(config_path,execute=False,ops=None):
                 receipt['publication_status']=pub['status']
                 require(pub['status'] in SUCCESS,'PUBLICATION_NOT_VERIFIED')
                 receipt['status']=pub['status']
-            else:receipt['status']='NO_INCREMENT_PENDING_REPARSE' if prep['status']=='REPARSE_REQUIRED_NOT_PREPARED' else 'NO_INCREMENT_NOT_PUBLISHED'
+            else:receipt['status']='NO_SUPPORTED_INCREMENT_PENDING_REVIEW' if receipt['pending_fetch_count'] else ('NO_INCREMENT_PENDING_REPARSE' if prep['status']=='REPARSE_REQUIRED_NOT_PREPARED' else 'NO_INCREMENT_NOT_PUBLISHED')
             # Do not advance on code mutation, post-commit uncertainty or partial directory discovery.
             require(all(sha(p)==h for p,h in protected.items()),'CODE_CHANGED_DURING_RUN')
             if hasattr(operations,'finish'):
                 finish_attempted=True
                 operations.finish(out)
-            newstate={'inventory':spec(inventory),'last_run':str(out),'last_status':receipt['status'],'at':now()}
+            if receipt['pending_fetch_queue']:
+                require(sha(receipt['pending_fetch_queue'])==receipt['pending_fetch_sha256'],'PENDING_QUEUE_CHANGED')
+            newstate={'inventory':spec(inventory),'last_run':str(out),'last_status':receipt['status'],'at':now(),
+                'pending_fetch_count':receipt['pending_fetch_count'],'source_scope_status':receipt['source_scope_status'],
+                'pending_fetch_queue':spec(receipt['pending_fetch_queue']) if receipt['pending_fetch_queue'] else None}
             write(root/'state.json',newstate,replace=True)
             receipt['cursor_advanced']=True
             if (root/'pending_publication.json').exists():

@@ -4,7 +4,7 @@ import mysql_load_core as core
 import append_load_core as app
 
 SCHEMA='lingxing'
-SERVER_UUID='5ee7874b-89d2-11ef-83b6-00163e025678'
+SERVER_UUID='0b5a3386-e8c8-11f1-aaa2-00163e1bf1a0'
 
 def require(ok,code):
     if not ok:raise ValueError(code)

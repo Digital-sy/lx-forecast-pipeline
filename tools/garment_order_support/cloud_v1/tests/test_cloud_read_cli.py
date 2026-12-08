@@ -210,7 +210,9 @@ class CloudReadTests(unittest.TestCase):
         with patch.object(m,"CONFIG_PATH",self.path/"missing"):
             self.reason("AUTH_SOURCE_PIN_CHANGED",m.fixed_server_token_provider())
     def test_pins_match_saved_probe(self):
-        probe=json.loads((ROOT/"verification"/"cloud_feishu_probe.json").read_text(encoding="utf-8-sig"))
+        path=os.environ.get("GARMENT_AUTH_PROBE_RECEIPT")
+        if not path:self.skipTest("Private read-only probe receipt not supplied")
+        probe=json.loads(Path(path).read_text(encoding="utf-8-sig"))
         self.assertEqual(m.PINNED["config"],probe["config_sha256"])
         self.assertEqual(m.PINNED["client"],probe["client_sha256"])
     def test_import_no_auth_network_or_database(self):

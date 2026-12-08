@@ -19,10 +19,10 @@ import sys
 import types
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 PINNED_ORDER = ("server_db_preflight", "mysql_load_core", "schema_ops", "append_load_core")
 SCHEMA = "lingxing"
-UUID = "5ee7874b-89d2-11ef-83b6-00163e025678"
+UUID = "0b5a3386-e8c8-11f1-aaa2-00163e1bf1a0"
 
 def sha_file(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -116,7 +116,8 @@ def transport_run(payload, mode):
     envelope = base64.b64encode(canonical({"sources": bundle, "payload": payload}).encode()).decode()
     remote = ("import base64,json,sys,types\n"
               "p=json.loads(base64.b64decode(" + repr(envelope) + "))\n"
-              "for n,b in p['sources'].items():\n"
+              "for n in " + repr(PINNED_ORDER + ("scheduled_publisher_worker",)) + ":\n"
+              " b=p['sources'][n]\n"
               " m=types.ModuleType(n);m.__file__=n+'.py';sys.modules[n]=m;exec(compile(base64.b64decode(b),n+'.py','exec'),m.__dict__)\n"
               "r=sys.modules['scheduled_publisher_worker'].execute_payload(p['payload'])\n"
               "print(json.dumps(r,ensure_ascii=False,default=str,allow_nan=False),flush=True)\n").encode()

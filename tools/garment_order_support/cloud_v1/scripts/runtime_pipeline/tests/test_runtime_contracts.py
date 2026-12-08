@@ -20,6 +20,15 @@ class SnapshotContractTests(unittest.TestCase):
         self.assertNotIn('loader_receipt',value);self.assertNotIn('final_readback',value)
         existing,norm2=builder.business_existing(value)
         self.assertEqual(norm,norm2)
+    def test_current_verified_server_uuid_is_accepted(self):
+        value=receipt_fixture()
+        self.assertEqual(value['server_uuid'],'0b5a3386-e8c8-11f1-aaa2-00163e1bf1a0')
+        self.assertEqual(contract.SERVER_UUID,value['server_uuid'])
+        contract.validate_snapshot(value)
+    def test_previous_server_uuid_is_rejected_not_silently_accepted(self):
+        value=receipt_fixture();value['server_uuid']='5ee7874b-89d2-11ef-83b6-00163e025678'
+        with self.assertRaisesRegex(ValueError,'BASELINE_TARGET_MISMATCH'):
+            contract.validate_snapshot(value)
     def test_wrong_identity_blocked(self):
         for key,value in (('schema','other'),('server_uuid','other')):
             row=receipt_fixture();row[key]=value
@@ -89,7 +98,8 @@ class RuntimeConfigTests(unittest.TestCase):
         self.cfg['reparse_queue']={'path':'reparse_queue.json','sha256':p.sha(queue)};self.save_config();return queue
     def test_known_reparse_never_becomes_no_increment(self):
         queue=self.add_queue();original=queue.read_bytes();prior=self.prepare_prior()
-        p.write_lines(prior/'empty.jsonl',[]);manifest=p.read(prior/'pipeline_manifest.json');manifest['plan']=str(prior/'empty.jsonl');manifest['plan_sha256']=p.sha(prior/'empty.jsonl');(prior/'pipeline_manifest.json').write_text(json.dumps(manifest))
+        inv=p.read(prior/'inventory.json');inv['items']=[];(prior/'inventory.json').write_text(json.dumps(inv))
+        p.write_lines(prior/'empty.jsonl',[]);manifest=p.read(prior/'pipeline_manifest.json');manifest['plan']=str(prior/'empty.jsonl');manifest['plan_sha256']=p.sha(prior/'empty.jsonl');manifest['inventory_sha256']=p.sha(prior/'inventory.json');(prior/'pipeline_manifest.json').write_text(json.dumps(manifest))
         result=p.run(self.config,self.root/'out',stage='PREPARE',execute_read=True,discovery_run=prior,runner=lambda *a:self.fail('reparse is not executed'))
         self.assertEqual(result['status'],'REPARSE_REQUIRED_NOT_PREPARED');self.assertEqual(result['pending_reparse_count'],1);self.assertFalse(result['reparse_queue_modified']);self.assertEqual(queue.read_bytes(),original)
     def test_queue_version_mismatch_blocks(self):
@@ -112,6 +122,30 @@ class RuntimeConfigTests(unittest.TestCase):
         def fail_fetch(argv,cwd,timeout):caught.append(argv);return {'returncode':2}
         with self.assertRaises(p.PipelineError):p.run(self.config,self.root/'prepare',stage='PREPARE',execute_read=True,discovery_run=prior,runner=fail_fetch)
         self.assertEqual(caught[0][caught[0].index('--identity')+1],'bot')
+
+    def test_acknowledged_cursor_is_accepted_without_claiming_complete_inventory(self):
+        import bounded_cursor as cursor
+        import plan_refresh
+        old=p.read(self.cfg['sources']['previous_inventory']['path'])
+        full=dict(old,items=[{'token':'A','type':'file','name':'A.xlsx'},{'token':'S','type':'sheet','name':'S'}])
+        obs=self.root/'observed.json';p.dump(obs,full)
+        actions,_=plan_refresh.plan_documents(old,full);selected,pending=cursor.partition(actions)
+        value=cursor.build(old,full,actions,selected,obs)
+        target=self.root/'ack.json';p.dump(target,value)
+        self.cfg['sources']['previous_inventory']={'path':str(target),'sha256':p.sha(target)};self.save_config()
+        result=p.run(self.config,self.root/'out',runner=lambda *a:self.fail('CHECK_ONLY dispatched'))
+        self.assertEqual(result['status'],'CHECK_ONLY_READY');self.assertFalse(value['complete'])
+        self.assertIn(str(obs),result['protected_sources'])
+        self.assertEqual(len(pending),1)
+    def test_acknowledged_cursor_with_modified_observation_blocks(self):
+        import bounded_cursor as cursor
+        old=p.read(self.cfg['sources']['previous_inventory']['path'])
+        obs=self.root/'observed.json';p.dump(obs,old)
+        value=cursor.build(old,old,[],[],obs)
+        target=self.root/'ack.json';p.dump(target,value)
+        self.cfg['sources']['previous_inventory']={'path':str(target),'sha256':p.sha(target)};self.save_config()
+        obs.write_text('{}')
+        with self.assertRaisesRegex(cursor.CursorError,'CURSOR_OBSERVATION_HASH'):p.run(self.config,self.root/'out')
 
 
 class FetchFailStopTests(unittest.TestCase):
